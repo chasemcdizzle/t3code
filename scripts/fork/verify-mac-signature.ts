@@ -60,17 +60,24 @@ class InvalidTeamIdError extends Schema.TaggedError<InvalidTeamIdError>()("Inval
   }
 }
 
-const readRequirement = Effect.fn("readRequirement")(function* (target: string) {
+const codesign = Effect.fn("codesign")(function* (args: ReadonlyArray<string>) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  // codesign prints the requirement on stdout and its own diagnostics on stderr.
-  const child = yield* spawner.spawn(
-    ChildProcess.make("codesign", ["-d", "-r-", target], { stderr: "ignore" }),
-  );
-  const [output] = yield* Effect.all(
+  // codesign prints a requirement on stdout and its own diagnostics on stderr.
+  const child = yield* spawner.spawn(ChildProcess.make("codesign", args, { stderr: "ignore" }));
+  const [stdout, exitCode] = yield* Effect.all(
     [child.stdout.pipe(Stream.decodeText(), Stream.mkString), child.exitCode],
     { concurrency: 2 },
   );
-  return output;
+  return { stdout, ok: exitCode === 0 };
+}, Effect.scoped);
+
+/** A requirement only describes the signature; the seal says the signed bytes are still the ones on disk. */
+const targetProblems = Effect.fn("targetProblems")(function* (target: string, teamId: string) {
+  const sealed = yield* codesign(["--verify", "--strict", "--deep", target]);
+  if (!sealed.ok) return ["its signature does not verify (unsigned, or changed after signing)"];
+  const requirement = yield* codesign(["-d", "-r-", target]);
+  if (!requirement.ok) return ["codesign could not read its requirement"];
+  return signatureProblems(requirement.stdout, teamId);
 });
 
 const cli = Command.make(
@@ -89,8 +96,7 @@ const cli = Command.make(
       if (!TEAM_ID_PATTERN.test(team)) return yield* new InvalidTeamIdError({ teamId: team });
       const failures: Array<string> = [];
       for (const target of targets) {
-        const requirement = yield* readRequirement(target).pipe(Effect.scoped);
-        for (const problem of signatureProblems(requirement, team)) {
+        for (const problem of yield* targetProblems(target, team)) {
           failures.push(`  ${target}: ${problem}`);
         }
       }
