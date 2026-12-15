@@ -1,9 +1,7 @@
-# Fork builds keep the official app identity and update from a private feed
+# 0002. Use a private feed for personally signed builds
 
-A fork build replaces the official install on a machine: same app name, same bundle id, same `~/.t3` data and background service. That keeps all threads and settings and means the fork carries no rename patches, but upstream's trademark policy forbids distributing a build that still carries the T3 Code name and icons. So fork builds are never published. They are built locally, signed with a personal Developer ID, and served from a private update feed on the tailnet, which each machine is pointed at through upstream's managed-policy `feedUrl`. The source is public; the binaries are not.
+**Superseded on 2026-12-15 by [0003](0003-official-nightly.md).**
 
-## Consequences
+The proposed design kept the official app identity and paired personally signed desktop and server builds on a private feed. Retaining the bundle identifier did not give a fork the upstream signature or passkey provisioning profile. The design required separate release hosting, signing and update configuration.
 
-- Sharing a ready-made build with anyone else needs a rename, new icons and a public download location first.
-- A fork build has no official feed inside it. Without the policy file, updating turns off instead of falling back to official builds.
-- Passkeys in the in-app browser do not work, because they need upstream's provisioning profile.
+The installed fork could request a version absent from official releases. A local feed rehearsal showed how matching artifacts could be served, but it did not establish a production update channel. No private distribution is required under the current decision.

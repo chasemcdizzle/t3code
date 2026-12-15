@@ -6,6 +6,8 @@
 
 <h1 align="center">T3 Code</h1>
 
+> **Personal fork.** Install [official T3 Code](https://t3.codes) and use its Nightly updates. This repository preserves experiments. See [how we manage changes](docs/adr/0003-official-nightly.md).
+
 <p align="center">The open-source control plane for coding agents.</p>
 
 <p align="center">

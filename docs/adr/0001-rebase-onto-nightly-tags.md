@@ -1,8 +1,7 @@
-# The fork is a patch stack rebased onto upstream nightly tags
+# 0001. Rebase personal patches onto Nightly tags
 
-Upstream lands hundreds of commits a day and does not take feature PRs, so the fork's changes will live downstream indefinitely. We keep them as a short stack of commits on the `fork` branch and rebase that stack onto each upstream nightly tag, while `main` stays an untouched mirror of upstream. The `fork` branch is therefore force-pushed on every sync; anyone following it resets to it instead of pulling.
+**Superseded on 2026-12-15 by [0003](0003-official-nightly.md).**
 
-## Considered options
+The original plan kept a short patch stack on the fork branch and mirrored upstream on main. Rebasing onto published tags made patches easy to compare against released code. It also required repeated conflict resolution and rewriting shared history.
 
-- **Merging upstream into the fork branch.** No force-pushes, but the fork's changes get buried in merge history and every past conflict resolution stays in the graph. Rejected because the fork's value is being able to read exactly what differs from upstream.
-- **Tracking upstream `main` instead of nightly tags.** Rejected because nightly tags are the commits upstream itself ships and tests, and staying on one keeps the database compatible with the official Nightly build if the fork is ever abandoned.
+We retired this release process. Preserve the existing branches and use separate branches for future experiments. A Nightly release alone is no reason to rebase or force-push.

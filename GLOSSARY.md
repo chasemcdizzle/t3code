@@ -1,24 +1,26 @@
 # Personal fork
 
-A personal fork of T3 Code that adds custom desktop functionality on top of the upstream nightly. This glossary covers only the fork's own vocabulary; upstream terms live in [docs/internals/00_glossary.md](docs/internals/00_glossary.md).
+This repository preserves experiments. Installed copies use [official Nightly](docs/adr/0003-official-nightly.md) as the target on every machine. See the [upstream glossary](docs/internals/00_glossary.md) for product terms.
 
 ## Language
 
-### Fork
+### Releases
 
-**Upstream**:
-The official T3 Code repository that the fork follows.
-_Avoid_: Original, official repo, parent
+**Upstream**
 
-**Fork build**:
-A desktop app and server built from the fork, which replaces the official install on a machine and keeps its data.
-_Avoid_: Custom build, our version
+The [T3 Code project](https://github.com/pingdotgg/t3code) that ships the official desktop and server.
 
-**Update feed**:
-The private place a fork build checks for newer fork builds.
-_Avoid_: Mirror, release server
+**Fork build**
 
-### Sidebar
+A historical or experimental build from this repository. Its version can exist only in the fork.
+
+**Update feed**
+
+The release source used by the updater. Use the official Nightly source. The private feed was an experiment.
+
+### Sidebar proposals
+
+These terms describe ideas. Their presence here does not indicate that a build shipped them.
 
 **Project group**:
 The same repository across machines and checkouts, shown as one entry. A project is one machine's folder; a project group is what the user thinks of as "a project".
