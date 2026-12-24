@@ -5,6 +5,7 @@ import type {
   DesktopSshEnvironmentEnsureOptions,
 } from "@t3tools/contracts/ipc";
 import { CLI_RELEASE_BASE_URL_ENV } from "@t3tools/shared/cliRelease";
+import { sshRelease } from "@t3tools/shared/cliRelease"; // fork: SSH hosts run the upstream build
 import * as NetService from "@t3tools/shared/Net";
 import * as SshAuth from "@t3tools/ssh/auth";
 import { resolveSshTarget } from "@t3tools/ssh/command";
@@ -96,7 +97,7 @@ export const resolveDesktopSshCliRunner = (
   }
   const releaseBaseUrl = env[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined;
   return {
-    archiveVersion: environment.appVersion,
+    ...sshRelease(environment.appVersion), // fork: SSH hosts run the upstream build
     ...(releaseBaseUrl === undefined ? {} : { releaseBaseUrl }),
   };
 };
