@@ -209,7 +209,11 @@ const takeSnapshot = Effect.fn("takeSnapshot")(function* (lan: string) {
     "sh",
     clients(home)["com.t3tools.t3code"],
   ]);
-  const keychain = yield* run("/usr/bin/security", ["dump-keychain", "-a"]);
+  const loginKeychain = `${home}/Library/Keychains/login.keychain-db`;
+  const keychainArgs = (yield* fs.exists(loginKeychain))
+    ? ["dump-keychain", "-a", loginKeychain]
+    : ["dump-keychain", "-a"];
+  const keychain = yield* run("/usr/bin/security", keychainArgs);
   return {
     takenAt: (yield* run("/bin/date", ["-u", "+%Y-%m-%dT%H:%M:%SZ"])).stdout,
     probe: yield* decodeProbe(probe.stdout),
