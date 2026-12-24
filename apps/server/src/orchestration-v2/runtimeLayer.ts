@@ -40,7 +40,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as BroadcastNote from "../fork/BroadcastNote.ts"; // fork: broadcast note
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
@@ -430,7 +430,7 @@ export const layerCore = Layer.mergeAll(
 );
 
 const layerLeaves = Layer.mergeAll(
-  ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
+  BroadcastNote.layerAdapterRegistry, // fork: broadcast note
   // The adapters' drivers take this same layer, so memoization shares one queue.
   ProviderContinuationRequests.layer,
   layerRuntimePolicyProvided,
