@@ -1,0 +1,599 @@
+#!/usr/bin/env bash
+# Keeps the personal T3 Code fork on the newest upstream Nightly and publishes it to the update box.
+# ~/.local/bin/t3-fork-release is an installed copy of this file. See docs/fork/FORK_ENGINEERING.md.
+#   sync              rebase if upstream has a newer Nightly, then publish if there is anything new
+#   force             the same, and also retries work that failed or was handed to a person
+#   rehearse [ref]    build and verify a ref (default: local fork) without pushing or publishing
+#   pull <version>    take a bad release out of the update feed
+#   status | doctor | trigger
+set -euo pipefail
+
+export PATH="$HOME/.local/share/vite-plus/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin"
+PATH="${T3_FORK_TOOLS_DIR:+$T3_FORK_TOOLS_DIR:}$PATH" # stand-ins for tests
+export VP_NO_UPDATE_CHECK=1
+unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
+
+FORK_REPO="${T3_FORK_REPO:-chasemcdizzle/t3code}"
+UPSTREAM_REPO="${T3_UPSTREAM_REPO:-pingdotgg/t3code}"
+MAIN_REPO_DIR="${T3_MAIN_REPO_DIR:-$HOME/code_projects/t3code}"
+BUILDER_DIR="${T3_BUILDER_DIR:-$HOME/code_projects/t3code-fork-builder}"
+STATE_DIR="${T3_FORK_STATE_DIR:-$HOME/.t3/fork-release}"
+LOG_FILE="${T3_FORK_LOG_FILE:-$HOME/Library/Logs/t3-fork-release.log}"
+TEAM_ID="${T3_FORK_TEAM_ID:-SCYYUXMNA9}"
+SIGN_IDENTITY="${T3_FORK_SIGN_IDENTITY:-Developer ID Application: Nicholas Chase ($TEAM_ID)}"
+KEEP_RELEASES="${T3_FORK_KEEP_RELEASES:-10}"
+MAX_BUILD_ATTEMPTS=2
+
+STATE_FILE="$STATE_DIR/state.json"
+ATTEMPTS_FILE="$STATE_DIR/conflict-attempts.json"
+REPORT_FILE="$STATE_DIR/conflict-report.md"
+REBASE_DIR="$STATE_DIR/rebase"
+LOCK_DIR="$STATE_DIR/build.lock"
+CONFLICT_BRANCH="conflict/rebase"
+ISSUE_TITLE="[fork-sync] The fork needs a person"
+LAUNCHAGENT_LABEL="com.chase.t3-fork-release"
+APP="/Applications/T3 Code (Nightly).app"
+# A fork release appends three digits to its base's build number, so seven or more digits is a fork.
+UPSTREAM_TAG='^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]{1,6}$'
+FORK_TAG='^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]{7,}$'
+
+mkdir -p "$STATE_DIR" "$(dirname "$LOG_FILE")"
+
+# launchd already sends this script's output to the log file, so only a terminal gets a second copy.
+log() {
+  local line
+  line="[$(date '+%Y-%m-%d %H:%M:%S')] $*"
+  printf '%s\n' "$line" >>"$LOG_FILE"
+  if [[ -t 2 ]]; then printf '%s\n' "$line" >&2; fi
+}
+
+notify() {
+  osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' \
+    "$1" "$2" >/dev/null 2>&1 || true
+}
+
+fail() {
+  log "ERROR: $*"
+  FAILURE="$*"
+  exit 1
+}
+
+quietly() { "$@" >>"$LOG_FILE" 2>&1; }
+
+state() { jq -r "$1 // empty" "$STATE_FILE" 2>/dev/null || true; }
+
+update_state() {
+  local current='{}'
+  [[ -s "$STATE_FILE" ]] && current="$(cat "$STATE_FILE")"
+  jq "$@" <<<"$current" >"$STATE_FILE.tmp"
+  mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
+
+FAILURE=""
+on_exit() {
+  local code=$?
+  rm -rf "$LOCK_DIR"
+  if [[ $code -ne 0 ]]; then
+    log "Stopped with code $code."
+    notify "T3 Code fork release stopped" "${FAILURE:-Exited with code $code}. Log: ~/Library/Logs/t3-fork-release.log"
+  fi
+}
+
+# A scheduled run that finds another one has nothing to do. A person's command has failed: pass 1.
+acquire_lock() {
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    local owner
+    owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    # After a restart the number can belong to another program, so its command decides.
+    if [[ -n "$owner" ]] && ps -o command= -p "$owner" | grep -q t3-fork-release; then
+      log "Another run is active (PID $owner)."
+      exit "${1:-0}"
+    fi
+    log "Replacing the lock of a run that is gone (PID ${owner:-unknown})."
+  fi
+  echo "$$" >"$LOCK_DIR/pid"
+  trap on_exit EXIT
+  trap 'exit 130' INT TERM
+}
+
+newest() { sort -V | tail -n 1; }
+
+# Hooks are for people: they would stop the push of a conflict branch that breaks the rules.
+builder() { git -C "$BUILDER_DIR" -c core.hooksPath=/dev/null "$@"; }
+
+prepare_builder() {
+  [[ -d "$MAIN_REPO_DIR/.git" ]] || fail "No repository at $MAIN_REPO_DIR"
+  git -C "$MAIN_REPO_DIR" worktree prune
+  if [[ ! -e "$BUILDER_DIR/.git" ]]; then
+    quietly git -C "$MAIN_REPO_DIR" worktree add --detach "$BUILDER_DIR" origin/fork
+  fi
+}
+
+# Puts the build checkout on a commit with that commit's dependencies.
+check_out() {
+  quietly builder checkout --force --detach "$1"
+  quietly builder clean -fd
+  if [[ -f "$MAIN_REPO_DIR/.env" ]]; then cp "$MAIN_REPO_DIR/.env" "$BUILDER_DIR/.env"; fi
+  use_node
+  (cd "$BUILDER_DIR" && quietly vp install --frozen-lockfile) || fail "Could not install dependencies"
+}
+
+# Runs the exact Node version the commit names, so an upstream Node update needs no change here.
+use_node() {
+  local version program
+  version="$(jq -r .engines.node "$BUILDER_DIR/package.json")"
+  quietly vp env install "$version" || fail "Could not install Node $version"
+  program="$(cd "$BUILDER_DIR" && vp env exec --node "$version" node -p process.execPath | tail -n 1)"
+  [[ -x "$program" && "$("$program" -p process.versions.node)" == "$version" ]] || fail "Node $version is not available"
+  export PATH="${program%/*}:$PATH"
+}
+
+base_tag_of() { builder tag --merged "$1" -l 'v*-nightly.*' | grep -E "$UPSTREAM_TAG" | newest; }
+
+# The newest upstream Nightly whose release is complete. A server that runs upstream's build is sent
+# to the fork's base, so a tag without published files is not a usable base yet.
+newest_upstream_tag() {
+  local tag
+  tag="$(builder tag -l 'v*-nightly.*' | grep -E "$UPSTREAM_TAG" | newest)"
+  if [[ "$(gh release view "$tag" -R "$UPSTREAM_REPO" --json isDraft,assets \
+    --jq '(.isDraft | not) and any(.assets[]; .name == "SHA256SUMS")' 2>/dev/null)" == true ]]; then
+    echo "$tag"
+  fi
+}
+
+fork_releases() {
+  gh release list -R "$FORK_REPO" --limit 100 --json tagName --jq '.[].tagName' | { grep -E "$FORK_TAG" || true; }
+}
+
+next_version() {
+  local base="$1" last
+  last="$(fork_releases | { grep -E "^${base//./\\.}[0-9]{3}$" || true; } | newest)"
+  local sequence=0
+  if [[ -n "$last" ]]; then sequence=$((10#${last: -3})); fi
+  printf '%s%03d\n' "${base#v}" $((sequence + 1))
+}
+
+resolver() { (cd "$BUILDER_DIR" && node scripts/fork/resolve-conflicts.ts "$@"); }
+
+record_rebase() {
+  resolver record --onto "$2" --fork-sha "$1" --attempts "$ATTEMPTS_FILE" --status "$3" --reason "$4"
+}
+
+handed_over() {
+  [[ -s "$ATTEMPTS_FILE" ]] && jq -e --arg sha "$1" --arg onto "$2" \
+    'any(.[]; .forkSha == $sha and .onto == $onto and .status != "resolved")' "$ATTEMPTS_FILE" >/dev/null
+}
+
+recorded_resolutions() {
+  local cache
+  cache="$(git -C "$MAIN_REPO_DIR" rev-parse --path-format=absolute --git-common-dir)/rr-cache"
+  [[ -d "$cache" ]] && find "$cache" -name 'postimage*' | sort
+  true
+}
+
+# A resolution that failed its checks must not be replayed on the next rebase.
+forget_resolutions_since() {
+  comm -13 "$1" <(recorded_resolutions) | while IFS= read -r file; do rm -rf "$(dirname "$file")"; done
+}
+
+# Old conflict branches go once their commit is safe elsewhere. Any that hold unique work stay.
+clean_conflict_branches() {
+  local sha ref
+  while read -r sha ref; do
+    [[ -z "$sha" ]] && continue
+    if [[ -n "$(builder tag --contains "$sha" 2>/dev/null)" ]] || builder merge-base --is-ancestor "$sha" "$1" 2>/dev/null; then
+      quietly builder push origin --delete "$ref" || true
+    else
+      log "Kept $ref: ${sha:0:11} is on no tag and not in fork."
+    fi
+  done < <(builder ls-remote origin 'refs/heads/conflict/rebase-*')
+}
+
+# Hands a rebase to a person, once: one branch, one issue, one report and one notification.
+hand_over() {
+  local fork_sha="$1" onto="$2" reason="$3" stuck_at="$4" files="$5"
+  log "Rebase of ${fork_sha:0:11} onto $onto needs a person: $reason"
+  record_rebase "$fork_sha" "$onto" escalated "$reason"
+  quietly builder push --force origin "$stuck_at:refs/heads/$CONFLICT_BRANCH" || log "Could not push $CONFLICT_BRANCH."
+  clean_conflict_branches "$fork_sha"
+  cat >"$REPORT_FILE" <<REPORT
+The fork (\`${fork_sha:0:11}\`) could not be moved to upstream Nightly \`$onto\`. Your fork and the published releases are unchanged.
+
+- **Why:** $reason
+- **Files:** ${files:-none, the merged result failed its checks}
+- **Where it stopped:** branch \`$CONFLICT_BRANCH\`
+
+\`\`\`bash
+cd ~/code_projects/t3code && git fetch upstream --tags && git switch fork
+git rebase --empty=drop --onto $onto $(base_tag_of "$fork_sha")
+# resolve, then:
+node scripts/fork/check-fork-footprint.ts --base $onto && vp run check:changed $onto
+git push --force-with-lease origin fork
+\`\`\`
+
+This exact rebase is not tried again. A newer Nightly or a new fork commit starts a fresh one, and \`t3-fork-release force\` retries this one.
+REPORT
+  local where="$REPORT_FILE" issue
+  if [[ "$(gh repo view "$FORK_REPO" --json hasIssuesEnabled --jq .hasIssuesEnabled 2>/dev/null)" == "true" ]]; then
+    issue="$(gh issue list -R "$FORK_REPO" --state open --json number,title \
+      --jq "map(select(.title == \"$ISSUE_TITLE\"))[0].number // empty" 2>/dev/null || true)"
+    if [[ -n "$issue" ]]; then
+      quietly gh issue edit "$issue" -R "$FORK_REPO" --body-file "$REPORT_FILE" && where="issue #$issue"
+    else
+      where="$(gh issue create -R "$FORK_REPO" --title "$ISSUE_TITLE" --body-file "$REPORT_FILE" 2>>"$LOG_FILE" || echo "$REPORT_FILE")"
+    fi
+  fi
+  if ((!KNOWN_CONFLICT)); then notify "T3 Code fork needs you" "$onto: $reason. See $where"; fi
+}
+
+clear_hand_over() {
+  [[ -f "$REPORT_FILE" ]] || return 0
+  rm -f "$REPORT_FILE"
+  quietly builder push origin --delete "$CONFLICT_BRANCH" || true
+  local issue
+  issue="$(gh issue list -R "$FORK_REPO" --state open --json number,title \
+    --jq "map(select(.title == \"$ISSUE_TITLE\"))[0].number // empty" 2>/dev/null || true)"
+  if [[ -n "$issue" ]]; then quietly gh issue close "$issue" -R "$FORK_REPO" --comment "The fork is on $1." || true; fi
+}
+
+rebasing() {
+  local dir
+  dir="$(git -C "$REBASE_DIR" rev-parse --path-format=absolute --git-path rebase-merge)"
+  [[ -d "$dir" ]]
+}
+
+# Rebases in a throwaway worktree and sets REBASED to the result, or hands over and returns 1.
+# rerere replays known resolutions for free. A new conflict gets one resolver call per rebase.
+REBASED=""
+RESOLVED_BY_MODEL=0
+KNOWN_CONFLICT=0
+rebase_onto() {
+  local fork_sha="$1" base="$2" onto="$3" asked=0 conflicted=0 reason="" files="" step
+  local commits
+  commits="$(builder rev-list --count "$base..$fork_sha")"
+  git -C "$MAIN_REPO_DIR" worktree remove --force "$REBASE_DIR" 2>/dev/null || rm -rf "$REBASE_DIR"
+  git -C "$MAIN_REPO_DIR" worktree prune
+  quietly git -C "$MAIN_REPO_DIR" worktree add --detach "$REBASE_DIR" "$fork_sha" || fail "Could not create $REBASE_DIR"
+  local git=(git -C "$REBASE_DIR" -c rerere.enabled=true -c rerere.autoUpdate=true
+    -c merge.conflictStyle=diff3 -c rebase.updateRefs=false -c core.hooksPath=/dev/null)
+  export GIT_EDITOR=true
+
+  quietly "${git[@]}" rebase --empty=drop --onto "$onto" "$base" HEAD || true
+  for ((step = 0; step <= commits; step++)); do
+    rebasing || break
+    if ((!conflicted)); then check_out "$fork_sha"; fi
+    conflicted=1
+    files="$("${git[@]}" diff --name-only --diff-filter=U | paste -sd ' ' -)"
+    if [[ -n "$files" ]]; then
+      if ((asked)); then
+        reason="a second commit conflicts after one was resolved automatically"
+        break
+      fi
+      asked=1
+      log "New conflict in $files. Asking for one automatic resolution."
+      if ! reason="$(resolver resolve --repo "$REBASE_DIR" --onto "$onto" --fork-sha "$fork_sha" \
+        --attempts "$ATTEMPTS_FILE" 2>&1)"; then
+        reason="$(jq -r --arg sha "$fork_sha" --arg onto "$onto" \
+          'map(select(.forkSha == $sha and .onto == $onto))[0].reason // empty' "$ATTEMPTS_FILE" 2>/dev/null)"
+        if [[ -z "$reason" ]]; then
+          reason="the same conflict as on an earlier Nightly"
+          KNOWN_CONFLICT=1
+        fi
+        break
+      fi
+      log "Resolved automatically: $reason"
+      reason=""
+    fi
+    quietly "${git[@]}" rebase --continue || true
+  done
+
+  if [[ -z "$reason" ]] && rebasing; then reason="the rebase did not finish"; fi
+  if [[ -z "$reason" ]] && ((conflicted)) && [[ "$("${git[@]}" rev-list --count "$onto..HEAD")" != "$commits" ]]; then
+    reason="resolving the conflict would have dropped a fork commit"
+  fi
+  if [[ -n "$reason" ]]; then
+    # The branch keeps the half-finished state, conflict markers included.
+    quietly "${git[@]}" add -A
+    quietly "${git[@]}" commit --no-verify --allow-empty -m "conflict: rebase onto $onto stopped here" || true
+    hand_over "$fork_sha" "$onto" "$reason" "$("${git[@]}" rev-parse HEAD)" "$files"
+    return 1
+  fi
+  REBASED="$("${git[@]}" rev-parse HEAD)" || fail "The rebase left no commit"
+  RESOLVED_BY_MODEL=$asked
+  local kept
+  kept="$(builder rev-list --count "$onto..$REBASED")"
+  if [[ "$kept" != "$commits" ]]; then log "Upstream now has $((commits - kept)) of the fork's commits; dropped them."; fi
+}
+
+# Everything a commit must pass before it is pushed or built. Run from the build checkout.
+gate() {
+  local base="$1"
+  (
+    cd "$BUILDER_DIR"
+    quietly git diff --check "$base" HEAD || { log "Gate: whitespace or conflict markers."; exit 1; }
+    quietly node scripts/fork/check-fork-footprint.ts --base "$base" || { log "Gate: fork footprint."; exit 1; }
+    quietly vp run check:changed "$base" --compact || { log "Gate: check:changed."; exit 1; }
+    # check:changed runs the tests beside changed files. These cover what the hooks plug into. One
+    # at a time, because test runs that start together race to rebuild a shared cache.
+    {
+      quietly vp test run scripts/fork &&
+        (cd apps/server && quietly vp test run src/fork src/cli/update.test.ts src/cloud) &&
+        (cd apps/web && quietly vp test run src/fork src/versionSkew.test.ts src/components/sidebar/updateEverything.logic.test.ts) &&
+        (cd packages/shared && quietly vp test run src/forkRelease.test.ts src/cliRelease.test.ts)
+    } || { log "Gate: fork tests."; exit 1; }
+  )
+}
+
+# The feed of an installed build is fixed when it is compiled, so a wrong one strands every install.
+verify_feed() {
+  local cli="$1" app="$2" quote
+  local quoted=()
+  for quote in '"' "'" '`'; do quoted+=(-e "$quote$FORK_REPO$quote"); done
+  LC_ALL=C grep -aqF "${quoted[@]}" "$cli" || fail "The built t3 does not update from $FORK_REPO"
+  LC_ALL=C grep -aqF "CLI_RELEASE_REPOSITORY = \"$FORK_REPO\"" "$app/Contents/Resources/app.asar" ||
+    fail "The built desktop app does not send servers to $FORK_REPO"
+  grep -q "owner: ${FORK_REPO%%/*}" "$app/Contents/Resources/app-update.yml" ||
+    fail "The built desktop app does not update from $FORK_REPO"
+}
+
+# Builds and verifies what is checked out. Leaves the files to publish in $BUILDER_DIR/upload.
+build() {
+  local version="$1" stage archive app
+  cd "$BUILDER_DIR"
+  rm -rf release release-cli upload
+  export T3CODE_DESKTOP_UPDATE_REPOSITORY="$FORK_REPO" T3CODE_TELEMETRY_CHANNEL=dev
+  # electron-builder rejects the prefix that codesign needs.
+  export CSC_NAME="${SIGN_IDENTITY#Developer ID Application: }" T3CODE_CLI_MAC_SIGN_IDENTITY="$SIGN_IDENTITY"
+
+  log "Building $version with Node $(node -v) and $(rustc --version)..."
+  quietly node scripts/fork/stamp-release-repository.ts "$FORK_REPO"
+  quietly node scripts/update-release-package-versions.ts "$version"
+  quietly vp run build:desktop
+  quietly node scripts/apply-web-brand-assets.ts nightly apps/server/dist/client
+  quietly cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
+  quietly node apps/server/scripts/cli.ts build-exe --verbose
+
+  stage="$(mktemp -d)"
+  mkdir -p "$stage/monitor/darwin-arm64" "$stage/cli" "$stage/app"
+  cp native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor "$stage/monitor/darwin-arm64/"
+  quietly node scripts/build-cli-archive.ts --platform mac --arch arm64 --version "$version" \
+    --resource-monitor-dir "$stage/monitor" --output-dir release-cli
+  archive="release-cli/t3-$version-darwin-arm64.tar.gz"
+  quietly node scripts/smoke-cli-archive.ts --archive "$archive" --expect-version "$version"
+  (cd release-cli && shasum -a 256 "$(basename "$archive")" >SHA256SUMS)
+
+  log "Packaging the signed desktop app..."
+  quietly vp run dist:desktop:artifact --platform mac --target dmg --arch arm64 --build-version "$version" \
+    --skip-build --signed --verbose
+
+  tar -xzf "$archive" --strip-components=1 -C "$stage/cli"
+  ditto -xk release/*-arm64.zip "$stage/app"
+  app="$(find "$stage/app" -maxdepth 1 -name '*.app')"
+  quietly node scripts/fork/verify-mac-signature.ts --team "$TEAM_ID" "$app" "$stage/cli/t3"
+  verify_feed "$stage/cli/t3" "$app"
+  [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]] ||
+    fail "The built desktop app is not version $version"
+  grep -q "^version: $version$" release/nightly-mac.yml || fail "nightly-mac.yml does not describe $version"
+  rm -rf "$stage"
+
+  mkdir upload
+  mv release/*.dmg release/*.zip release/*.blockmap release/nightly-mac.yml "$archive" release-cli/SHA256SUMS upload/
+  log "Built and verified $version."
+}
+
+# Points the updater at the newest release, as upstream's own release workflow does.
+point_feed() {
+  local newest_tag pointer
+  newest_tag="$(fork_releases | newest)"
+  pointer="$(mktemp -d)"
+  gh api "repos/$FORK_REPO/releases/tags/$newest_tag" --jq '{tag_name, name, body}' >"$pointer/nightly.json"
+  gh release view update-feed -R "$FORK_REPO" >/dev/null 2>&1 ||
+    quietly gh release create update-feed -R "$FORK_REPO" --prerelease --latest=false --title "Update feed" \
+      --notes "The desktop updater reads this release to find the newest fork build. Do not delete it."
+  quietly gh release upload update-feed "$pointer/nightly.json" -R "$FORK_REPO" --clobber
+  rm -rf "$pointer"
+}
+
+# Uploads as a draft and compares every file with GitHub's own checksum before anyone can see it.
+publish() {
+  local version="$1" sha="$2" base="$3" tag="v$1" notes
+  cd "$BUILDER_DIR/upload"
+  notes="$(mktemp)"
+  {
+    echo "Upstream Nightly [\`$base\`](https://github.com/$UPSTREAM_REPO/releases/tag/$base) plus the fork's own commits (\`${sha:0:11}\`):"
+    echo
+    git log --no-merges --pretty=format:'- `%h` %s' "$base..$sha"
+    echo
+  } >"$notes"
+  log "Uploading $tag..."
+  quietly gh release create "$tag" -R "$FORK_REPO" --draft --prerelease --target "$sha" \
+    --title "T3 Code Fork Nightly $version" --notes-file "$notes" -- *
+  rm -f "$notes"
+  if ! diff <(shasum -a 256 -- * | awk '{print $2, $1}' | sort) \
+    <(gh release view "$tag" -R "$FORK_REPO" --json assets --jq '.assets[] | "\(.name) \(.digest | ltrimstr("sha256:"))"' | sort) \
+    >>"$LOG_FILE"; then
+    quietly gh release delete "$tag" -R "$FORK_REPO" --yes
+    fail "The uploaded files of $tag do not match the build, so the draft was deleted"
+  fi
+  quietly gh release edit "$tag" -R "$FORK_REPO" --draft=false --prerelease
+
+  # What an installed t3 downloads first. GitHub can take a moment to serve a new release.
+  if ! curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 \
+    "https://github.com/$FORK_REPO/releases/download/$tag/SHA256SUMS" | cmp -s - SHA256SUMS; then
+    pull_release "$version"
+    fail "$tag could not be downloaded the way updates do, so it was pulled"
+  fi
+  point_feed
+}
+
+pull_release() {
+  quietly gh release delete "v${1#v}" -R "$FORK_REPO" --yes --cleanup-tag
+  point_feed
+  log "Pulled v${1#v}. The update box offers $(fork_releases | newest) again."
+}
+
+prune_releases() {
+  local tag
+  fork_releases | sort -Vr | tail -n "+$((KEEP_RELEASES + 1))" | while IFS= read -r tag; do
+    # An installed version stays downloadable, for repair and for going back.
+    [[ -d "$HOME/.t3/runtime/versions/${tag#v}" ]] && continue
+    log "Deleting old release $tag"
+    quietly gh release delete "$tag" -R "$FORK_REPO" --yes --cleanup-tag || true
+  done
+}
+
+# Moves the main checkout along only if it has nothing of its own.
+follow_in_main_checkout() {
+  local before="$1" after="$2"
+  if [[ "$(git -C "$MAIN_REPO_DIR" symbolic-ref --short -q HEAD)" == "fork" &&
+    "$(git -C "$MAIN_REPO_DIR" rev-parse HEAD)" == "$before" &&
+    -z "$(git -C "$MAIN_REPO_DIR" status --porcelain)" ]]; then
+    quietly git -C "$MAIN_REPO_DIR" reset --keep "$after"
+  else
+    log "Left $MAIN_REPO_DIR alone: it has its own commits, changes or branch. Rebase it onto origin/fork."
+  fi
+}
+
+cmd_sync() {
+  local forced="$1"
+  acquire_lock
+  prepare_builder
+  quietly builder fetch origin '+refs/heads/fork:refs/remotes/origin/fork' || fail "Could not reach origin"
+  quietly builder fetch upstream --tags || fail "Could not reach upstream"
+
+  local fork_sha base target
+  fork_sha="$(builder rev-parse origin/fork)"
+  base="$(base_tag_of "$fork_sha")"
+  [[ -n "$base" ]] || fail "origin/fork contains no upstream Nightly tag"
+  target="$(newest_upstream_tag)"
+  target="${target:-$base}"
+  if ! builder cat-file -e "$fork_sha:scripts/fork/resolve-conflicts.ts" 2>/dev/null; then
+    log "origin/fork is older than this script. Push the rebased fork first; nothing was done."
+    exit 0
+  fi
+  if [[ "$target" != "$base" && "$forced" != 1 ]] && handed_over "$fork_sha" "$target"; then target="$base"; fi
+  if [[ "$target" == "$base" && "$fork_sha" == "$(state .lastPublishedSha)" && "$forced" != 1 ]]; then exit 0; fi
+
+  local work="$fork_sha $target" attempts=0
+  if [[ "$(state .build.work)" == "$work" ]]; then attempts="$(state .build.attempts)"; fi
+  if ((attempts >= MAX_BUILD_ATTEMPTS)) && [[ "$forced" != 1 ]]; then exit 0; fi
+
+  local sha="$fork_sha" resolutions
+  if [[ "$target" != "$base" ]]; then
+    log "Rebasing the fork from $base to $target..."
+    resolutions="$(mktemp)"
+    recorded_resolutions >"$resolutions"
+    if [[ "$forced" == 1 && -s "$ATTEMPTS_FILE" ]]; then
+      jq --arg sha "$fork_sha" 'map(select(.forkSha != $sha))' "$ATTEMPTS_FILE" >"$ATTEMPTS_FILE.tmp"
+      mv "$ATTEMPTS_FILE.tmp" "$ATTEMPTS_FILE"
+    fi
+    if ! rebase_onto "$fork_sha" "$base" "$target"; then
+      forget_resolutions_since "$resolutions"
+      exit 0
+    fi
+    sha="$REBASED"
+  fi
+
+  update_state --arg work "$work" --argjson attempts $((attempts + 1)) '.build = {work: $work, attempts: $attempts}'
+  check_out "$sha"
+  if ! gate "$target"; then
+    if [[ "$sha" != "$fork_sha" ]]; then
+      forget_resolutions_since "$resolutions"
+      hand_over "$fork_sha" "$target" "the merged result failed its checks" "$sha" ""
+      exit 0
+    fi
+    update_state --argjson attempts "$MAX_BUILD_ATTEMPTS" '.build.attempts = $attempts'
+    fail "The fork's newest commit fails its checks"
+  fi
+
+  if [[ "$sha" != "$fork_sha" ]]; then
+    quietly builder push --force-with-lease="refs/heads/fork:$fork_sha" origin "$sha:refs/heads/fork" ||
+      fail "origin/fork moved during the rebase"
+    follow_in_main_checkout "$fork_sha" "$sha"
+    if ((RESOLVED_BY_MODEL)); then record_rebase "$fork_sha" "$target" resolved "resolved automatically and passed every check"; fi
+    clear_hand_over "$target"
+  fi
+
+  local version
+  version="$(next_version "$target")"
+  build "$version"
+  publish "$version" "$sha" "$target"
+  update_state --arg sha "$sha" --arg base "$target" --arg version "$version" --arg at "$(date -u +%FT%TZ)" \
+    '{lastPublishedSha: $sha, lastBaseTag: $base, lastPublishedVersion: $version, updatedAt: $at}'
+  clean_conflict_branches "$sha"
+  prune_releases
+  check_out "$sha"
+  rm -rf "$BUILDER_DIR/upload" "$BUILDER_DIR/release" "$BUILDER_DIR/release-cli"
+  log "Published https://github.com/$FORK_REPO/releases/tag/v$version"
+  notify "T3 Code update ready" "Fork Nightly $version is in your update box."
+}
+
+cmd_rehearse() {
+  acquire_lock 1
+  prepare_builder
+  local sha base version
+  sha="$(git -C "$MAIN_REPO_DIR" rev-parse --verify "${1:-fork}^{commit}")"
+  base="$(base_tag_of "$sha")"
+  version="$(next_version "$base")"
+  log "Rehearsing $version from ${sha:0:11}. Nothing is pushed or published."
+  check_out "$sha"
+  gate "$base" || fail "The gate rejected ${sha:0:11}"
+  build "$version"
+  echo "Built, signed and verified: $BUILDER_DIR/upload"
+}
+
+cmd_doctor() {
+  local warnings=0
+  check() {
+    local ok="$1" good="$2" bad="$3"
+    if [[ "$ok" == 1 ]]; then echo "[OK]   $good"; else echo "[WARN] $bad"; warnings=$((warnings + 1)); fi
+  }
+  is() { if "$@" >/dev/null 2>&1; then echo 1; else echo 0; fi; }
+  local launcher="$HOME/Library/Application Support/T3ServiceLauncher/T3ServiceLauncher.app"
+  local program newest_tag pointer
+  program="$(plutil -extract ProgramArguments.0 raw "$HOME/Library/LaunchAgents/com.t3tools.t3code.service.plist" 2>/dev/null || true)"
+  check "$(is launchctl print "gui/$(id -u)/$LAUNCHAGENT_LABEL")" "Automatic sync is on" "Automatic sync ($LAUNCHAGENT_LABEL) is not loaded"
+  check "$(is grep -q "owner: ${FORK_REPO%%/*}" "$APP/Contents/Resources/app-update.yml")" \
+    "The desktop app updates from $FORK_REPO" "The desktop app does not update from $FORK_REPO"
+  check "$(is codesign --verify -R="anchor apple generic and certificate leaf[subject.OU] = $TEAM_ID" "$APP")" \
+    "The desktop app is signed by $TEAM_ID" "The desktop app is not signed by $TEAM_ID"
+  check "$(is codesign --verify -R="identifier \"com.chase.t3-service-launcher\" and anchor apple generic and certificate leaf[subject.OU] = $TEAM_ID" "$launcher")" \
+    "The service launcher is signed by $TEAM_ID" "The service launcher is missing or not signed by $TEAM_ID"
+  check "$(is test "$program" = "$launcher/Contents/MacOS/T3ServiceLauncher")" \
+    "The service runs through the launcher that holds its grants" "The service runs ${program:-nothing}, which holds no grants"
+  check "$(is test -z "$(launchctl print "gui/$(id -u)/com.chase.t3-service-watch" 2>/dev/null)")" \
+    "The old service watchdog is retired" "The old service watchdog is still loaded; the cutover retires it"
+  newest_tag="$(fork_releases | newest)"
+  pointer="$(curl -fsSL "https://github.com/$FORK_REPO/releases/download/update-feed/nightly.json" 2>/dev/null | jq -r .tag_name 2>/dev/null || true)"
+  check "$(is test "$pointer" = "$newest_tag")" "The update feed points to $newest_tag" \
+    "The update feed points to ${pointer:-nothing}, not $newest_tag; the next release repairs it"
+  check "$(is git -C "$MAIN_REPO_DIR" diff --quiet --no-index "$MAIN_REPO_DIR/scripts/fork/bin/t3-fork-release" "$HOME/.local/bin/t3-fork-release")" \
+    "The installed release script matches the fork" "The installed release script differs from the fork's scripts/fork/bin/t3-fork-release"
+  check "$(is test ! -f "$REPORT_FILE")" "No rebase is waiting for you" "A rebase is waiting for you: $REPORT_FILE"
+  echo "Warnings: $warnings"
+}
+
+cmd_status() {
+  echo "Installed app:   $(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist" 2>/dev/null || echo none)"
+  echo "Running server:  $(jq -r '.activeVersion // "none"' "$HOME/.t3/runtime/service-state.json" 2>/dev/null || echo none)"
+  echo "Last published:  $(state .lastPublishedVersion) from $(state .lastPublishedSha)"
+  if [[ -f "$REPORT_FILE" ]]; then echo "Waiting for you: $REPORT_FILE"; fi
+  echo "Log:             $LOG_FILE"
+}
+
+cmd_trigger() {
+  launchctl kickstart "gui/$(id -u)/$LAUNCHAGENT_LABEL"
+  echo "Started in the background. Log: $LOG_FILE"
+}
+
+# Bash reads a script as it runs, so nothing may follow this line.
+case "${1:-sync}" in
+  sync) cmd_sync 0; exit ;;
+  force) cmd_sync 1; exit ;;
+  rehearse) cmd_rehearse "${2:-}"; exit ;;
+  pull) acquire_lock 1; pull_release "${2:?usage: t3-fork-release pull <version>}"; exit ;;
+  status) cmd_status; exit ;;
+  doctor) cmd_doctor; exit ;;
+  trigger) cmd_trigger; exit ;;
+  *) echo "Usage: t3-fork-release [sync|force|rehearse [ref]|pull <version>|status|doctor|trigger]" >&2; exit 2 ;;
+esac
