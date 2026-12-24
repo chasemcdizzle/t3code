@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>T3 Service Launcher</string>
+	<key>CFBundleExecutable</key>
+	<string>T3ServiceLauncher</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.chase.t3-service-launcher</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>T3 Service Launcher</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>2.0</string>
+	<key>CFBundleVersion</key>
+	<string>2</string>
+	<key>LSBackgroundOnly</key>
+	<true/>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Agents and terminals in T3 Code control other apps when you ask them to.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Agents and terminals in T3 Code record system audio when you ask them to.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Agents and terminals in T3 Code use Bluetooth devices when you ask them to.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Agents and terminals in T3 Code read and change your calendars when you ask them to.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Agents and terminals in T3 Code read and change your calendars when you ask them to.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Agents and terminals in T3 Code use the camera when you ask them to.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Agents and terminals in T3 Code read your contacts when you ask them to.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Agents and terminals in T3 Code work with files on your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Agents and terminals in T3 Code work with files in Documents.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Agents and terminals in T3 Code work with files in Downloads.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Agents and terminals in T3 Code reach servers and devices on your network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Agents and terminals in T3 Code use the microphone when you ask them to.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Agents and terminals in T3 Code work with files on network volumes.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Agents and terminals in T3 Code read your photos when you ask them to.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Agents and terminals in T3 Code read and change your reminders when you ask them to.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Agents and terminals in T3 Code read and change your reminders when you ask them to.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Agents and terminals in T3 Code work with files on external disks.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Agents and terminals in T3 Code transcribe speech when you ask them to.</string>
+</dict>
+</plist>

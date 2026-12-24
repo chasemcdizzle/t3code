@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Runs a command the way the T3 background service runs its agents, so macOS checks the launcher
+# app's privacy grants: run-as-launcher <T3ServiceLauncher.app> <command> [arguments...]
+# It uses its own short-lived launchd job and data folder and never touches the real service.
+set -euo pipefail
+
+app="${1:?usage: run-as-launcher <T3ServiceLauncher.app> <command> [arguments...]}"
+shift
+label="com.chase.t3-run-as-launcher.$$"
+domain="gui/$(id -u)"
+home="$(mktemp -d)"
+trap 'launchctl bootout "$domain/$label" 2>/dev/null || true; rm -rf "$home"' EXIT
+
+mkdir -p "$home/runtime/versions/command"
+echo '{"activeVersion": "command"}' >"$home/runtime/service-state.json"
+{
+  echo '#!/bin/bash'
+  printf 'cd %q && export PATH=%q\n' "$PWD" "$PATH"
+  printf '%q ' "$@"
+  printf '>%q 2>&1\necho $? >%q\n' "$home/output" "$home/status.tmp"
+  printf 'mv %q %q\n' "$home/status.tmp" "$home/status"
+} >"$home/runtime/versions/command/t3"
+chmod +x "$home/runtime/versions/command/t3"
+
+plist="$home/job.plist"
+plutil -create xml1 "$plist"
+plutil -insert Label -string "$label" "$plist"
+plutil -insert ProgramArguments -json '[]' "$plist"
+plutil -insert ProgramArguments.0 -string "$app/Contents/MacOS/T3ServiceLauncher" "$plist"
+plutil -insert ProgramArguments.1 -string __service-launcher "$plist"
+plutil -insert EnvironmentVariables -json '{}' "$plist"
+plutil -insert EnvironmentVariables.T3CODE_HOME -string "$home" "$plist"
+plutil -insert RunAtLoad -bool true "$plist"
+plutil -insert ProcessType -string Interactive "$plist"
+launchctl bootstrap "$domain" "$plist"
+
+for ((waited = 0; waited < 1800; waited++)); do
+  if [[ -f "$home/status" ]]; then
+    cat "$home/output"
+    exit "$(cat "$home/status")"
+  fi
+  sleep 0.1
+done
+echo "The launcher did not run the command within 3 minutes." >&2
+exit 1
