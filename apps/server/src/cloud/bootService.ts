@@ -22,6 +22,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { runStagedServicePreflight } from "./servicePreflight.ts";
 import { acquireServiceSelectionLock } from "./serviceSelectionLock.ts";
+import { forkServiceProgram } from "../fork/serviceProgram.ts"; // fork: privacy grants
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 import {
   publishServiceLauncher,
@@ -1208,6 +1209,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     });
   });
   const logPath = yield* resolveBootServiceLogPath(input.logsDir);
+  const forkProgram = yield* forkServiceProgram(platform, homeDir); // fork: privacy grants
   const resolveTarget = (systemdUnitDir: string | undefined) => {
     const manager = selectBootServiceManager({
       platform,
@@ -1245,7 +1247,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             sentinelPath: path.join(launcherDir, path.basename(runtimePaths.sentinelPath)),
           };
     const plan: BootServicePlan = {
-      program: [launcherPaths.entryPath, "__service-launcher"],
+      program: [forkProgram ?? launcherPaths.entryPath, "__service-launcher"], // fork: privacy grants
       baseDir: input.baseDir,
       logPath,
       unitPath,
