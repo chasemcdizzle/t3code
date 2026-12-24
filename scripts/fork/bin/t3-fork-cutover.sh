@@ -135,7 +135,8 @@ swap_launcher() {
 }
 
 server_answers() {
-  [[ "$(jq -r .serverVersion "$DATA/server-runtime.json")" == "$1" ]] &&
+  [[ -f "$DATA/server-runtime.json" ]] &&
+    [[ "$(jq -r .serverVersion "$DATA/server-runtime.json")" == "$1" ]] &&
     curl -fs -m 5 -o /dev/null "$(jq -r .origin "$DATA/server-runtime.json")/.well-known/t3/environment"
 }
 
