@@ -1,6 +1,6 @@
 # 0005. Keep the signed launcher app for the background service
 
-Proposed on 2026-12-24. If accepted, replaces item 4 of [0004](0004-automated-fork-nightly-feed.md).
+Accepted on 2026-12-24 with Chase's explicit approval. Replaces item 4 of [0004](0004-automated-fork-nightly-feed.md).
 
 ## Decision
 
