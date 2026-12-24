@@ -1,0 +1,9 @@
+{
+  "apps/desktop/src/ssh/DesktopSshEnvironment.ts": "SSH hosts run the upstream build. The fork publishes no Linux archive, and only this function knows the version an SSH host downloads.",
+  "apps/server/src/cloud/bootService.ts": "launchd runs the signed launcher app that holds the macOS privacy grants. The plist is rendered and compared here, so a patch from outside is reported as damage and undone.",
+  "apps/server/src/orchestration-v2/runtimeLayer.ts": "The broadcast note wraps the provider registry where the server builds it. One line covers every provider.",
+  "apps/web/src/components/sidebar/updateEverything.logic.ts": "Update everything gives each server a release it can download. The target is chosen per server only here.",
+  "apps/web/src/versionSkew.ts": "The update banner and Settings compare and offer versions through this function.",
+  "packages/shared/src/cliRelease.ts": "Re-exports forkRelease.ts. A subpath export of its own would edit package.json, which upstream changes twice a day.",
+  "scripts/build-desktop-artifact.ts": "Upstream signs macOS builds only with its own passkey profile. The build takes no entitlements option."
+}
