@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts/environment";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
+import { releaseForServer } from "@t3tools/shared/cliRelease"; // fork: fleet targets
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import * as Schema from "effect/Schema";
 import { mSource, msg } from "gt-react";
@@ -51,7 +52,7 @@ export function resolveVersionMismatch(
   clientVersion: string = APP_VERSION,
   resolve: MessageResolver = mSource,
 ): VersionMismatch | null {
-  const normalizedClientVersion = normalizeVersion(clientVersion);
+  const normalizedClientVersion = normalizeVersion(releaseForServer(clientVersion, serverVersion)); // fork: fleet targets
   const normalizedServerVersion = normalizeVersion(serverVersion);
   if (!normalizedClientVersion || !normalizedServerVersion) {
     return null;
