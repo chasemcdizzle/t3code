@@ -17,6 +17,7 @@ import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
 import { decodePullRequestStacksJson, toCanWrite } from "./gitHubPullRequestJson.ts";
 import { cascadeRebaseStack } from "./githubStackRebase.ts";
 import { StackActionsGraphQLGroup } from "./stackActions.graphql.ts";
+import { retryProtectedRefStackMerge as retry } from "../fork/stackMergeBypass.ts"; // fork: safe bypass_rules retry
 
 const stackErrorIdentity = {
   repository: Schema.String,
@@ -273,6 +274,10 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
     });
     result = yield* decode(poll.body);
   }
+  // fork: retry update-restricted stack merges when all checks pass
+  const inv = () => new GitHubStackResponseInvalidError({ ...identity });
+  if (result.status === "failed")
+    result = yield* retry(api, input, stack, open, mergeMethod, result, decode, inv);
   if (result.status === "pending") return yield* new GitHubStackMergePendingError({ ...identity });
   if (result.status === "failed")
     return yield* new GitHubStackMergeRejectedError({ ...identity, cause: result });

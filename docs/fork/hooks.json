@@ -5,5 +5,6 @@
   "apps/web/src/components/sidebar/updateEverything.logic.ts": "Update everything gives each server a release it can download. The target is chosen per server only here.",
   "apps/web/src/versionSkew.ts": "The update banner and Settings compare and offer versions through this function.",
   "packages/shared/src/cliRelease.ts": "Re-exports forkRelease.ts. A subpath export of its own would edit package.json, which upstream changes twice a day.",
+  "packages/source-control-github/src/server/githubStackActions.ts": "Retries merge-async with bypass_rules only when update-restricted branch rules, strict up-to-date, and all open-layer checks pass.",
   "scripts/build-desktop-artifact.ts": "Upstream signs macOS builds only with its own passkey profile. The build takes no entitlements option."
 }
